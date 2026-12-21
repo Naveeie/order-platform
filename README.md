@@ -1,0 +1,121 @@
+# order-platform
+
+Three Spring Boot 3.3 services (Java 21) with JWT auth, built to be deployable later.
+
+| Service | Port | Role |
+|---|---|---|
+| auth-service | 8081 | Registers and logs in users, signs RS256 JWTs, publishes JWKS |
+| order-service | 8082 | Places and reads orders; calls inventory to reserve stock |
+| inventory-service | 8083 | Stock levels; atomic reservations; admin-only stock updates |
+
+```
+client -> auth-service   (register/login -> JWT)
+client -> order-service  (Bearer JWT) -> inventory-service (same JWT forwarded)
+order-service, inventory-service -> auth-service /.well-known/jwks.json (verify signatures)
+```
+
+## Run locally
+
+Postgres runs in Docker, services run from Maven. Postgres is on host port **5433**, because a local Postgres already uses 5432 on this Mac.
+
+```bash
+# 1. Start Postgres
+docker-compose up -d postgres
+
+# 2. Create the three databases (first run only; the init script is not mounted, see docker-compose.yml)
+for db in auth_db inventory_db order_db; do
+  docker-compose exec -T postgres psql -U platform -d platform -c "CREATE DATABASE $db;"
+done
+
+# 3. Build and test
+mvn verify
+
+# 4. Start each service (separate terminals, or nohup as below)
+java -jar auth-service/target/auth-service-0.0.1-SNAPSHOT.jar
+java -jar inventory-service/target/inventory-service-0.0.1-SNAPSHOT.jar
+java -jar order-service/target/order-service-0.0.1-SNAPSHOT.jar
+```
+
+Everything in containers (after `mvn package`, or let Docker build):
+
+```bash
+docker-compose --profile full up -d --build
+```
+
+Default admin login (dev only, set `ADMIN_EMAIL` / `ADMIN_PASSWORD` elsewhere): `admin@example.com` / `admin12345`.
+
+## Try it
+
+```bash
+# Register and log in
+curl -X POST localhost:8081/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"user@example.com","password":"password123"}'
+USER=$(curl -s -X POST localhost:8081/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"user@example.com","password":"password123"}' | python3 -c "import sys,json;print(json.load(sys.stdin)['accessToken'])")
+ADMIN=$(curl -s -X POST localhost:8081/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.com","password":"admin12345"}' | python3 -c "import sys,json;print(json.load(sys.stdin)['accessToken'])")
+
+# Admin opens a sale: SKU ABC, 5 units at 10.00 (1000 cents). PUT sets the absolute stock.
+curl -X PUT localhost:8083/inventory/ABC -H "Authorization: Bearer $ADMIN" \
+  -H 'Content-Type: application/json' -d '{"quantity":5,"priceCents":1000}'
+
+# User orders 2 (CONFIRMED, stock drops to 3) and 10 (REJECTED)
+ORDER=$(curl -s -X POST localhost:8082/orders -H "Authorization: Bearer $USER" \
+  -H 'Content-Type: application/json' -d '{"sku":"ABC","quantity":2}')
+curl -X POST localhost:8082/orders -H "Authorization: Bearer $USER" \
+  -H 'Content-Type: application/json' -d '{"sku":"ABC","quantity":10}'
+
+# Pay for the confirmed order (APPROVED, order becomes PAID). Send Idempotency-Key so retries are safe.
+ORDER_ID=$(echo "$ORDER" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
+curl -X POST localhost:8082/orders/$ORDER_ID/payments -H "Authorization: Bearer $USER" \
+  -H 'Idempotency-Key: pay-'$ORDER_ID
+
+# Users cannot change stock (403)
+curl -i -X PUT localhost:8083/inventory/ABC -H "Authorization: Bearer $USER" \
+  -H 'Content-Type: application/json' -d '{"quantity":99,"priceCents":1000}'
+```
+
+## Swagger (OpenAPI)
+
+Each service serves its own docs:
+
+- auth-service: http://localhost:8081/swagger-ui.html
+- order-service: http://localhost:8082/swagger-ui.html
+- inventory-service: http://localhost:8083/swagger-ui.html
+
+The raw spec is at `/v3/api-docs`. Use "Authorize" in the UI and paste an access token to call protected endpoints.
+
+## Payments (mock)
+
+`POST /orders/{id}/payments` charges a CONFIRMED order through `PaymentGateway`. No real money moves: `MockPaymentGateway` approves amounts up to `app.payments.mock-decline-above-cents` (default 100000) and declines anything above it.
+
+- APPROVED: the order becomes PAID.
+- DECLINED: the order stays CONFIRMED and can be retried.
+- Replaying the same `Idempotency-Key` returns the original payment without charging again.
+- A second approved payment for the same order gets 409. The order row is locked during the charge, so concurrent requests can't both pay.
+
+## Ops endpoints
+
+- `GET /actuator/health/liveness` and `/actuator/health/readiness` (Kubernetes probes)
+- `GET /actuator/prometheus` (metrics; `orders_placed_total{status}` and `payments_processed_total{status}` are custom)
+
+## Configuration
+
+Environment variables, with local defaults in each `application.yml`:
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `AUTH_DB_URL`, `INVENTORY_DB_URL`, `ORDER_DB_URL`, `DB_USER`, `DB_PASSWORD` | all | Database connection |
+| `JWT_ISSUER` | all | Expected `iss` claim, same value everywhere |
+| `AUTH_JWKS_URI` | inventory, order | Where to fetch the public keys |
+| `JWT_PRIVATE_KEY_PATH`, `JWT_PUBLIC_KEY_PATH` | auth | PEM key files. If unset, an ephemeral key is generated (tokens stop working on restart) |
+| `INVENTORY_URL` | order | Base URL of inventory |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | auth | Bootstrap admin account |
+
+## Known gaps (planned next)
+
+- Orders stay `PENDING` if inventory is unreachable (no retry or outbox yet).
+- Schema comes from `ddl-auto: update`; Flyway is planned. `update` does not rewrite existing enum check constraints. When a new enum value is added to an existing table, drop the constraint by hand (for example `ALTER TABLE orders DROP CONSTRAINT orders_status_check;`). This is what happened when `PAID` was added.
+- The mock gateway charges inside the database transaction. With a real provider, a failed commit after a successful charge would leave money moved with no record, so this needs a provider-side idempotency key and reconciliation.
+- No refresh tokens, rate limiting, or API gateway yet.
+- Kafka events are not wired in.

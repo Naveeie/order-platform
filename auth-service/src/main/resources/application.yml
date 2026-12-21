@@ -1,0 +1,39 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: auth-service
+  datasource:
+    url: ${AUTH_DB_URL:jdbc:postgresql://localhost:5433/auth_db}
+    username: ${DB_USER:platform}
+    password: ${DB_PASSWORD:platform}
+  jpa:
+    hibernate:
+      ddl-auto: update
+
+app:
+  jwt:
+    issuer: ${JWT_ISSUER:http://localhost:8081}
+    ttl: 15m
+    key-id: auth-key-1
+    # Mount PKCS#8 private key and X.509 public key (PEM files) in real environments.
+    # If unset, an ephemeral key pair is generated at startup (tokens die on restart).
+    private-key-path: ${JWT_PRIVATE_KEY_PATH:}
+    public-key-path: ${JWT_PUBLIC_KEY_PATH:}
+  bootstrap:
+    admin-email: ${ADMIN_EMAIL:admin@example.com}
+    admin-password: ${ADMIN_PASSWORD:admin12345}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
