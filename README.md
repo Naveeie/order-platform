@@ -115,7 +115,7 @@ Environment variables, with local defaults in each `application.yml`:
 ## Known gaps (planned next)
 
 - Orders stay `PENDING` if inventory is unreachable (no retry or outbox yet).
-- Schema comes from `ddl-auto: update`; Flyway is planned. `update` does not rewrite existing enum check constraints. When a new enum value is added to an existing table, drop the constraint by hand (for example `ALTER TABLE orders DROP CONSTRAINT orders_status_check;`). This is what happened when `PAID` was added.
+- Schema is managed by Flyway (`src/main/resources/db/migration`). Hibernate runs with `ddl-auto: validate`. To change the schema, add a new `V<n>__*.sql` file; never edit an applied migration. Existing databases were baselined at version 1.
 - The mock gateway charges inside the database transaction. With a real provider, a failed commit after a successful charge would leave money moved with no record, so this needs a provider-side idempotency key and reconciliation.
 - No refresh tokens, rate limiting, or API gateway yet.
 - Kafka events are not wired in.
