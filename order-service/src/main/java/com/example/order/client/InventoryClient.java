@@ -37,14 +37,18 @@ public class InventoryClient {
     }
 
     /**
-     * Asks inventory to reserve stock, forwarding the caller's token.
+     * Asks inventory to reserve stock, forwarding the caller's token. The idempotency key (the order id)
+     * makes a repeat of the same call reserve only once.
      * Returns true when reserved, false when inventory rejects it (409 insufficient, 404 unknown SKU).
      */
-    public boolean reserve(String sku, int quantity, String bearerToken) {
+    public boolean reserve(String sku, int quantity, String bearerToken, String idempotencyKey) {
         try {
             return restClient.post()
                     .uri("/inventory/{sku}/reservations", sku)
-                    .headers(headers -> headers.setBearerAuth(bearerToken))
+                    .headers(headers -> {
+                        headers.setBearerAuth(bearerToken);
+                        headers.set("Idempotency-Key", idempotencyKey);
+                    })
                     .body(new ReservationRequest(quantity))
                     // exchange() skips RestClient's default error handling, so we decide per status.
                     .exchange((request, response) -> {

@@ -40,7 +40,7 @@ class OrderServiceTest {
     @Test
     void confirmsOrderWhenInventoryReserves() {
         when(inventory.find(eq("ABC"), anyString())).thenReturn(Optional.of(new InventoryClient.Stock("ABC", 5, 1000)));
-        when(inventory.reserve(eq("ABC"), eq(2), anyString())).thenReturn(true);
+        when(inventory.reserve(eq("ABC"), eq(2), anyString(), anyString())).thenReturn(true);
 
         Order order = service.place("user-1", "token", "key-1", "ABC", 2);
 
@@ -53,7 +53,7 @@ class OrderServiceTest {
     @Test
     void rejectsOrderWhenInventoryDeclines() {
         when(inventory.find(eq("ABC"), anyString())).thenReturn(Optional.of(new InventoryClient.Stock("ABC", 5, 1000)));
-        when(inventory.reserve(eq("ABC"), eq(10), anyString())).thenReturn(false);
+        when(inventory.reserve(eq("ABC"), eq(10), anyString(), anyString())).thenReturn(false);
 
         Order order = service.place("user-1", "token", "key-2", "ABC", 10);
 
@@ -63,11 +63,21 @@ class OrderServiceTest {
     @Test
     void pricesTheOrderFromInventory() {
         when(inventory.find(eq("ABC"), anyString())).thenReturn(Optional.of(new InventoryClient.Stock("ABC", 5, 1250)));
-        when(inventory.reserve(eq("ABC"), eq(3), anyString())).thenReturn(true);
+        when(inventory.reserve(eq("ABC"), eq(3), anyString(), anyString())).thenReturn(true);
 
         Order order = service.place("user-1", "token", "key-3", "ABC", 3);
 
         assertThat(order.getTotalCents()).isEqualTo(3750L);
+    }
+
+    @Test
+    void reservationIsKeyedByOrderId() {
+        when(inventory.find(eq("ABC"), anyString())).thenReturn(Optional.of(new InventoryClient.Stock("ABC", 5, 1000)));
+        when(inventory.reserve(eq("ABC"), eq(2), anyString(), anyString())).thenReturn(true);
+
+        Order order = service.place("user-1", "token", "key-4", "ABC", 2);
+
+        verify(inventory).reserve("ABC", 2, "token", order.getId().toString());
     }
 
     @Test
@@ -79,7 +89,7 @@ class OrderServiceTest {
         Order replay = service.place("user-1", "token", "key-1", "ABC", 2);
 
         assertThat(replay).isSameAs(existing);
-        verify(inventory, never()).reserve(anyString(), anyInt(), anyString());
+        verify(inventory, never()).reserve(anyString(), anyInt(), anyString(), anyString());
     }
 
     @Test
@@ -103,7 +113,7 @@ class OrderServiceTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting("statusCode")
                 .isEqualTo(HttpStatus.CONFLICT);
-        verify(inventory, never()).reserve(anyString(), anyInt(), anyString());
+        verify(inventory, never()).reserve(anyString(), anyInt(), anyString(), anyString());
     }
 
     @Test
@@ -118,7 +128,7 @@ class OrderServiceTest {
         Order result = service.place("user-1", "token", "key-1", "ABC", 2);
 
         assertThat(result).isSameAs(winner);
-        verify(inventory, never()).reserve(anyString(), anyInt(), anyString());
+        verify(inventory, never()).reserve(anyString(), anyInt(), anyString(), anyString());
     }
 
     @Test

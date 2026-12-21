@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -36,9 +37,15 @@ public class InventoryController {
         return StockResponse.from(inventory.update(sku, request.quantity(), request.priceCents()));
     }
 
+    /**
+     * Idempotency-Key is required. order-service sends the order id. A repeat with the same key returns
+     * 204 without reserving again.
+     */
     @PostMapping("/{sku}/reservations")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void reserve(@PathVariable String sku, @Valid @RequestBody ReservationRequest request) {
-        inventory.reserve(sku, request.quantity());
+    public void reserve(@PathVariable String sku,
+                        @RequestHeader("Idempotency-Key") String idempotencyKey,
+                        @Valid @RequestBody ReservationRequest request) {
+        inventory.reserve(sku, request.quantity(), idempotencyKey);
     }
 }

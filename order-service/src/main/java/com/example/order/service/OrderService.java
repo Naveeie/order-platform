@@ -60,7 +60,7 @@ public class OrderService {
             return replay(winner, fingerprint);
         }
 
-        boolean reserved = inventory.reserve(sku, quantity, bearerToken);
+        boolean reserved = inventory.reserve(sku, quantity, bearerToken, order.getId().toString());
         order.setStatus(reserved ? OrderStatus.CONFIRMED : OrderStatus.REJECTED);
 
         metrics.counter("orders.placed", "status", order.getStatus().name()).increment();
