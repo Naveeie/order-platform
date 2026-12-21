@@ -1,0 +1,58 @@
+# Postgres only:            docker compose up -d postgres
+# Everything in containers: docker compose --profile full up -d --build
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: platform
+      POSTGRES_PASSWORD: platform
+      POSTGRES_DB: platform
+    ports:
+      - "5433:5432"
+    volumes:
+      # infra/postgres/init.sql creates the three service databases. It is not mounted here
+      # because bind-mounted init scripts fail on Colima ("Resource deadlock avoided").
+      # Create them manually with the command in README.md instead.
+      - pgdata:/var/lib/postgresql/data
+
+  auth-service:
+    profiles: ["full"]
+    build:
+      context: .
+      dockerfile: auth-service/Dockerfile
+    depends_on: [postgres]
+    environment:
+      AUTH_DB_URL: jdbc:postgresql://postgres:5432/auth_db
+      JWT_ISSUER: http://localhost:8081
+    ports:
+      - "8081:8081"
+
+  inventory-service:
+    profiles: ["full"]
+    build:
+      context: .
+      dockerfile: inventory-service/Dockerfile
+    depends_on: [postgres, auth-service]
+    environment:
+      INVENTORY_DB_URL: jdbc:postgresql://postgres:5432/inventory_db
+      JWT_ISSUER: http://localhost:8081
+      AUTH_JWKS_URI: http://auth-service:8081/.well-known/jwks.json
+    ports:
+      - "8083:8083"
+
+  order-service:
+    profiles: ["full"]
+    build:
+      context: .
+      dockerfile: order-service/Dockerfile
+    depends_on: [postgres, auth-service, inventory-service]
+    environment:
+      ORDER_DB_URL: jdbc:postgresql://postgres:5432/order_db
+      JWT_ISSUER: http://localhost:8081
+      AUTH_JWKS_URI: http://auth-service:8081/.well-known/jwks.json
+      INVENTORY_URL: http://inventory-service:8083
+    ports:
+      - "8082:8082"
+
+volumes:
+  pgdata:
