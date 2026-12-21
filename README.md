@@ -59,11 +59,12 @@ ADMIN=$(curl -s -X POST localhost:8081/auth/login -H 'Content-Type: application/
 curl -X PUT localhost:8083/inventory/ABC -H "Authorization: Bearer $ADMIN" \
   -H 'Content-Type: application/json' -d '{"quantity":5,"priceCents":1000}'
 
-# User orders 2 (CONFIRMED, stock drops to 3) and 10 (REJECTED)
+# User orders 2 (CONFIRMED, stock drops to 3) and 10 (REJECTED).
+# Idempotency-Key is required. Reuse it to retry the same checkout; use a new one for a new purchase.
 ORDER=$(curl -s -X POST localhost:8082/orders -H "Authorization: Bearer $USER" \
-  -H 'Content-Type: application/json' -d '{"sku":"ABC","quantity":2}')
+  -H "Idempotency-Key: $(uuidgen)" -H 'Content-Type: application/json' -d '{"sku":"ABC","quantity":2}')
 curl -X POST localhost:8082/orders -H "Authorization: Bearer $USER" \
-  -H 'Content-Type: application/json' -d '{"sku":"ABC","quantity":10}'
+  -H "Idempotency-Key: $(uuidgen)" -H 'Content-Type: application/json' -d '{"sku":"ABC","quantity":10}'
 
 # Pay for the confirmed order (APPROVED, order becomes PAID). Send Idempotency-Key so retries are safe.
 ORDER_ID=$(echo "$ORDER" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")

@@ -30,6 +30,12 @@ public class Order {
     @Column(nullable = false, columnDefinition = "bigint not null default 0")
     private long totalCents;
 
+    // Client-supplied Idempotency-Key for this checkout attempt. Cleared after the retention window.
+    private String idempotencyKey;
+
+    // "sku:quantity" of the request that created the order. A reused key with a different body is rejected.
+    private String requestFingerprint;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private OrderStatus status = OrderStatus.PENDING;
@@ -47,8 +53,23 @@ public class Order {
         this.totalCents = totalCents;
     }
 
+    public Order(String ownerId, String sku, int quantity, long totalCents, String idempotencyKey,
+                 String requestFingerprint) {
+        this(ownerId, sku, quantity, totalCents);
+        this.idempotencyKey = idempotencyKey;
+        this.requestFingerprint = requestFingerprint;
+    }
+
     public long getTotalCents() {
         return totalCents;
+    }
+
+    public String getIdempotencyKey() {
+        return idempotencyKey;
+    }
+
+    public String getRequestFingerprint() {
+        return requestFingerprint;
     }
 
     public UUID getId() {

@@ -5,10 +5,14 @@ import com.example.order.model.Order;
 import com.example.order.model.OrderStatus;
 import com.example.order.repository.OrderRepository;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
@@ -25,20 +29,60 @@ public class OrderService {
     }
 
     /**
-     * Saves the order as PENDING first, so there is a record even if the inventory call fails.
-     * No DB transaction is held open during the remote call.
+     * Places an order. The Idempotency-Key identifies one checkout attempt. A repeat with the same key
+     * returns the order the first request created and never reserves stock twice.
+     *
+     * The order is saved as PENDING before the inventory call. A concurrent request with the same key
+     * fails on the unique index before it can reach inventory. No DB transaction is held open during
+     * the remote call.
      */
-    public Order place(String ownerId, String bearerToken, String sku, int quantity) {
+    public Order place(String ownerId, String bearerToken, String idempotencyKey, String sku, int quantity) {
+        if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 255) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Idempotency-Key must be 1-255 characters");
+        }
+        String fingerprint = sku + ":" + quantity;
+
+        Optional<Order> previous = orders.findByOwnerIdAndIdempotencyKey(ownerId, idempotencyKey);
+        if (previous.isPresent()) {
+            return replay(previous.get(), fingerprint);
+        }
+
         InventoryClient.Stock stock = inventory.find(sku, bearerToken)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown SKU"));
         long totalCents = (long) stock.priceCents() * quantity;
-        Order order = orders.save(new Order(ownerId, sku, quantity, totalCents));
+        Order order = new Order(ownerId, sku, quantity, totalCents, idempotencyKey, fingerprint);
+        try {
+            orders.saveAndFlush(order);
+        } catch (DataIntegrityViolationException concurrentInsert) {
+            // Another request with the same key inserted first. Answer with its order instead.
+            Order winner = orders.findByOwnerIdAndIdempotencyKey(ownerId, idempotencyKey)
+                    .orElseThrow(() -> concurrentInsert);
+            return replay(winner, fingerprint);
+        }
 
         boolean reserved = inventory.reserve(sku, quantity, bearerToken);
         order.setStatus(reserved ? OrderStatus.CONFIRMED : OrderStatus.REJECTED);
 
         metrics.counter("orders.placed", "status", order.getStatus().name()).increment();
         return orders.save(order);
+    }
+
+    private Order replay(Order existing, String fingerprint) {
+        if (!fingerprint.equals(existing.getRequestFingerprint())) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "Idempotency-Key was already used for a different order");
+        }
+        if (existing.getStatus() == OrderStatus.PENDING) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "An order with this Idempotency-Key is still being processed");
+        }
+        return existing;
+    }
+
+    /** Forgets keys created before the cutoff, so a key can be reused once it has expired. */
+    @Transactional
+    public int clearExpiredIdempotencyKeys(Instant cutoff) {
+        return orders.clearIdempotencyKeysCreatedBefore(cutoff);
     }
 
     public List<Order> listForOwner(String ownerId) {

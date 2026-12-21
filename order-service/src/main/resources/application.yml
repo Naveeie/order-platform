@@ -26,6 +26,10 @@ app:
   payments:
     # Mock gateway: charges above this amount (in cents) are declined. 100000 = 1000.00.
     mock-decline-above-cents: 100000
+  idempotency:
+    # How long an Idempotency-Key on POST /orders is honored. Keys are released by an hourly job,
+    # so a key becomes reusable between 24 and 25 hours after the order was created.
+    retention: 24h
 
 management:
   endpoints:

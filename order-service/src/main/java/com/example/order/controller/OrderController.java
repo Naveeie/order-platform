@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -28,11 +29,18 @@ public class OrderController {
         this.orders = orders;
     }
 
-    /** Returns 201 with status CONFIRMED or REJECTED; the client reads the status field. */
+    /**
+     * Returns 201 with status CONFIRMED or REJECTED; the client reads the status field.
+     * Idempotency-Key is required. Reuse it for retries of the same checkout attempt, and use a new key
+     * for a new purchase. A repeat returns the original order. The same key with a different body gets 422.
+     */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public OrderResponse place(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody PlaceOrderRequest request) {
-        Order order = orders.place(jwt.getSubject(), jwt.getTokenValue(), request.sku(), request.quantity());
+    public OrderResponse place(@AuthenticationPrincipal Jwt jwt,
+                               @RequestHeader("Idempotency-Key") String idempotencyKey,
+                               @Valid @RequestBody PlaceOrderRequest request) {
+        Order order = orders.place(jwt.getSubject(), jwt.getTokenValue(), idempotencyKey,
+                request.sku(), request.quantity());
         return OrderResponse.from(order);
     }
 
