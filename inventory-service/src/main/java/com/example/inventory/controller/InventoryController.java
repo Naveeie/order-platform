@@ -5,6 +5,10 @@ import com.example.inventory.dto.StockResponse;
 import com.example.inventory.dto.UpdateStockRequest;
 import com.example.inventory.service.InventoryService;
 import jakarta.validation.Valid;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -37,15 +41,37 @@ public class InventoryController {
         return StockResponse.from(inventory.update(sku, request.quantity(), request.priceCents()));
     }
 
-    /**
-     * Idempotency-Key is required. order-service sends the order id. A repeat with the same key returns
-     * 204 without reserving again.
-     */
+    @Operation(summary = "Hold stock for an order",
+            description = "Places a hold that expires after 15 minutes unless it is confirmed. The Idempotency-Key "
+                    + "is the order id. A repeat with the same key and body succeeds without taking stock again, "
+                    + "but only while the hold is still live.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "Stock held, or already held for this key"),
+            @ApiResponse(responseCode = "400", description = "Missing or invalid Idempotency-Key"),
+            @ApiResponse(responseCode = "404", description = "Unknown SKU"),
+            @ApiResponse(responseCode = "409", description = "Insufficient stock"),
+            @ApiResponse(responseCode = "410", description = "This key's hold expired and its stock was released"),
+            @ApiResponse(responseCode = "422", description = "The Idempotency-Key was used for a different reservation")
+    })
     @PostMapping("/{sku}/reservations")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void reserve(@PathVariable String sku,
+                        @Parameter(description = "The order id.", required = true)
                         @RequestHeader("Idempotency-Key") String idempotencyKey,
                         @Valid @RequestBody ReservationRequest request) {
         inventory.reserve(sku, request.quantity(), idempotencyKey);
+    }
+
+    @Operation(summary = "Confirm a hold",
+            description = "Makes a hold permanent, so its stock is no longer released. Safe to repeat.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "Confirmed, or already confirmed"),
+            @ApiResponse(responseCode = "404", description = "No reservation with this key"),
+            @ApiResponse(responseCode = "410", description = "The hold expired or was released first. Do not confirm the order.")
+    })
+    @PostMapping("/reservations/{key}/confirm")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void confirm(@PathVariable String key) {
+        inventory.confirm(key);
     }
 }

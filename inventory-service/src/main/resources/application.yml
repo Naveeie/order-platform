@@ -21,6 +21,11 @@ app:
   jwt:
     issuer: ${JWT_ISSUER:http://localhost:8081}
     jwks-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+  holds:
+    # How long a reservation stays a hold before its stock is released, unless it is confirmed first.
+    # The order-service expiry window (app.orders.expire-after) should match this value.
+    window: 15m
+    release-interval: PT1M
 
 management:
   endpoints:

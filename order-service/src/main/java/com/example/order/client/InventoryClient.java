@@ -1,22 +1,40 @@
 package com.example.order.client;
 
 import com.example.order.exception.InventoryUnavailableException;
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
+import io.github.resilience4j.retry.annotation.Retry;
+import java.time.Duration;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.client.ClientHttpRequestFactories;
+import org.springframework.boot.web.client.ClientHttpRequestFactorySettings;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
+/**
+ * Calls inventory-service. Every call has a connect and read timeout. Calls that fail because inventory
+ * is down, slow, or returns 5xx are retried and counted by a circuit breaker. Retries are safe because
+ * the order id is the idempotency key for reserve and confirm.
+ */
 @Component
 public class InventoryClient {
+
+    private static final String INVENTORY = "inventory";
 
     private final RestClient restClient;
 
     public InventoryClient(RestClient.Builder builder, @Value("${app.inventory.base-url}") String baseUrl) {
-        this.restClient = builder.baseUrl(baseUrl).build();
+        this.restClient = builder.baseUrl(baseUrl)
+                .requestFactory(ClientHttpRequestFactories.get(ClientHttpRequestFactorySettings.DEFAULTS
+                        .withConnectTimeout(Duration.ofSeconds(2))
+                        .withReadTimeout(Duration.ofSeconds(3))))
+                .build();
     }
 
     /** Looks up stock and price. Empty when the SKU does not exist. */
+    @Retry(name = INVENTORY)
+    @CircuitBreaker(name = INVENTORY, fallbackMethod = "findFallback")
     public Optional<Stock> find(String sku, String bearerToken) {
         try {
             return restClient.get()
@@ -32,15 +50,16 @@ public class InventoryClient {
                         throw new InventoryUnavailableException("Inventory returned " + response.getStatusCode());
                     });
         } catch (ResourceAccessException e) {
-            throw new InventoryUnavailableException("Inventory service unreachable", e);
+            throw new InventoryUnavailableException("Inventory service unreachable or timed out", e);
         }
     }
 
     /**
-     * Asks inventory to reserve stock, forwarding the caller's token. The idempotency key (the order id)
-     * makes a repeat of the same call reserve only once.
-     * Returns true when reserved, false when inventory rejects it (409 insufficient, 404 unknown SKU).
+     * Places a hold on stock for this order. Returns true when held, false when inventory refuses it
+     * (409 insufficient stock, 404 unknown SKU, 410 hold already expired).
      */
+    @Retry(name = INVENTORY)
+    @CircuitBreaker(name = INVENTORY, fallbackMethod = "reserveFallback")
     public boolean reserve(String sku, int quantity, String bearerToken, String idempotencyKey) {
         try {
             return restClient.post()
@@ -61,8 +80,47 @@ public class InventoryClient {
                         throw new InventoryUnavailableException("Inventory returned " + response.getStatusCode());
                     });
         } catch (ResourceAccessException e) {
-            throw new InventoryUnavailableException("Inventory service unreachable", e);
+            throw new InventoryUnavailableException("Inventory service unreachable or timed out", e);
         }
+    }
+
+    /**
+     * Makes the hold permanent. Returns false when the hold expired or was released first (410), so the
+     * order must not be confirmed.
+     */
+    @Retry(name = INVENTORY)
+    @CircuitBreaker(name = INVENTORY, fallbackMethod = "confirmFallback")
+    public boolean confirm(String idempotencyKey, String bearerToken) {
+        try {
+            return restClient.post()
+                    .uri("/inventory/reservations/{key}/confirm", idempotencyKey)
+                    .headers(headers -> headers.setBearerAuth(bearerToken))
+                    .exchange((request, response) -> {
+                        if (response.getStatusCode().is2xxSuccessful()) {
+                            return true;
+                        }
+                        if (response.getStatusCode().is4xxClientError()) {
+                            return false;
+                        }
+                        throw new InventoryUnavailableException("Inventory returned " + response.getStatusCode());
+                    });
+        } catch (ResourceAccessException e) {
+            throw new InventoryUnavailableException("Inventory service unreachable or timed out", e);
+        }
+    }
+
+    // Fallbacks run when retries are exhausted or the circuit is open. They turn that into a 503.
+    private Optional<Stock> findFallback(String sku, String bearerToken, Throwable cause) {
+        throw new InventoryUnavailableException("Inventory is unavailable", cause);
+    }
+
+    private boolean reserveFallback(String sku, int quantity, String bearerToken, String idempotencyKey,
+                                    Throwable cause) {
+        throw new InventoryUnavailableException("Inventory is unavailable", cause);
+    }
+
+    private boolean confirmFallback(String idempotencyKey, String bearerToken, Throwable cause) {
+        throw new InventoryUnavailableException("Inventory is unavailable", cause);
     }
 
     record ReservationRequest(int quantity) {}

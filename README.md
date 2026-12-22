@@ -86,6 +86,8 @@ Each service serves its own docs:
 
 The raw spec is at `/v3/api-docs`. Use "Authorize" in the UI and paste an access token to call protected endpoints.
 
+The `Idempotency-Key` headers, the response codes (201, 400, 404, 409, 410, 422, 503), and the confirm endpoint are described in the operation docs. Those come from annotations on the controllers, so they stay in sync with the code.
+
 ## Payments (mock)
 
 `POST /orders/{id}/payments` charges a CONFIRMED order through `PaymentGateway`. No real money moves: `MockPaymentGateway` approves amounts up to `app.payments.mock-decline-above-cents` (default 100000) and declines anything above it.
@@ -94,6 +96,29 @@ The raw spec is at `/v3/api-docs`. Use "Authorize" in the UI and paste an access
 - DECLINED: the order stays CONFIRMED and can be retried.
 - Replaying the same `Idempotency-Key` returns the original payment without charging again.
 - A second approved payment for the same order gets 409. The order row is locked during the charge, so concurrent requests can't both pay.
+
+## Order lifecycle
+
+| Status | Meaning |
+|---|---|
+| `PENDING` | Saved, but stock is not settled yet. This only happens when inventory is unreachable. The service settles it later. |
+| `CONFIRMED` | Stock is held and confirmed for this order. |
+| `REJECTED` | Inventory refused it (not enough stock, unknown SKU), or the hold expired before it could be confirmed. |
+| `EXPIRED` | Still `PENDING` after 15 minutes. Inventory releases any hold on its own. |
+| `PAID` | Payment approved for a `CONFIRMED` order. |
+
+Stock is taken in two steps. Placing an order first places a **hold** on the stock, which expires after 15 minutes. The order is then **confirmed**, which makes the hold permanent. A hold that is never confirmed goes back into stock when it expires, even if the order service is down at that moment, because inventory runs its own release job.
+
+A background job in order-service (`PendingOrderReconciler`) runs every 30 seconds. It settles `PENDING` orders and marks orders past the window as `EXPIRED`.
+
+Two settings must match, and nothing checks that they do:
+- `app.holds.window` in inventory-service (default `15m`)
+- `app.orders.expire-after` in order-service (default `15m`)
+
+Idempotency keys:
+- `POST /orders` requires an `Idempotency-Key` for each checkout attempt. A repeat with the same key returns the same order. The key is kept for 24 hours.
+- Inventory's reservation call uses the order id as its key. A retry can't take stock twice.
+- The same key with a different body returns 422.
 
 ## Ops endpoints
 
@@ -112,11 +137,16 @@ Environment variables, with local defaults in each `application.yml`:
 | `JWT_PRIVATE_KEY_PATH`, `JWT_PUBLIC_KEY_PATH` | auth | PEM key files. If unset, an ephemeral key is generated (tokens stop working on restart) |
 | `INVENTORY_URL` | order | Base URL of inventory |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | auth | Bootstrap admin account |
+| `SERVICE_EMAIL`, `SERVICE_PASSWORD` | auth, order | Service account for background work. auth creates it on startup. order logs in as it. |
+| `AUTH_URL` | order | Base URL of auth-service, used to log in as the service account |
 
 ## Known gaps (planned next)
 
-- Orders stay `PENDING` if inventory is unreachable (no retry or outbox yet).
-- Schema is managed by Flyway (`src/main/resources/db/migration`). Hibernate runs with `ddl-auto: validate`. To change the schema, add a new `V<n>__*.sql` file; never edit an applied migration. Existing databases were baselined at version 1.
-- The mock gateway charges inside the database transaction. With a real provider, a failed commit after a successful charge would leave money moved with no record, so this needs a provider-side idempotency key and reconciliation.
+- **Single instance assumed for background jobs.** The reconciler and the hold release job are safe to run twice. Each row is updated with a conditional statement, so nothing is released or confirmed twice. Two instances can still race when writing order status, though.
+- **The two hold windows must match** (see the order lifecycle). Nothing enforces it.
+- **Default secrets are in the source.** The dev admin and service-account passwords and the JWT default are in `application.yml`. This repo is public, so override them outside local development.
+- **Retry and circuit-breaker behavior is checked by hand only.** Stopping inventory showed fast 503s and recovery. A slow (not stopped) inventory is untested, and there are no automated tests for it yet.
+- The mock gateway charges inside the database transaction. With a real provider, a failed commit after a successful charge would leave money moved with no record. That needs a provider-side idempotency key and reconciliation.
 - No refresh tokens, rate limiting, or API gateway yet.
 - Kafka events are not wired in.
+- No central logs or distributed tracing yet, which live debugging will need.

@@ -1,6 +1,7 @@
 package com.example.order.repository;
 
 import com.example.order.model.Order;
+import com.example.order.model.OrderStatus;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.List;
@@ -24,6 +25,8 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     Optional<Order> findByIdAndOwnerIdForUpdate(@Param("id") UUID id, @Param("ownerId") String ownerId);
 
     Optional<Order> findByOwnerIdAndIdempotencyKey(String ownerId, String idempotencyKey);
+
+    List<Order> findTop20ByStatusAndCreatedAtBeforeOrderByCreatedAtAsc(OrderStatus status, Instant cutoff);
 
     @Modifying
     @Query("update Order o set o.idempotencyKey = null, o.requestFingerprint = null "

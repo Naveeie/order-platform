@@ -15,4 +15,9 @@ public interface InventoryRepository extends JpaRepository<InventoryItem, String
     @Modifying(clearAutomatically = true)
     @Query("update InventoryItem i set i.quantity = i.quantity - :qty where i.sku = :sku and i.quantity >= :qty")
     int decrementIfAvailable(@Param("sku") String sku, @Param("qty") int qty);
+
+    /** Puts units back into stock when an expired hold is released. */
+    @Modifying(clearAutomatically = true)
+    @Query("update InventoryItem i set i.quantity = i.quantity + :qty where i.sku = :sku")
+    int restore(@Param("sku") String sku, @Param("qty") int qty);
 }

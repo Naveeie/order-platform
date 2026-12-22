@@ -29,6 +29,8 @@ app:
   bootstrap:
     admin-email: ${ADMIN_EMAIL:admin@example.com}
     admin-password: ${ADMIN_PASSWORD:admin12345}
+    service-email: ${SERVICE_EMAIL:order-service@example.com}
+    service-password: ${SERVICE_PASSWORD:service12345}
 
 management:
   endpoints:

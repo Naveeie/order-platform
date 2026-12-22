@@ -2,9 +2,13 @@ package com.example.inventory.service;
 
 import com.example.inventory.model.InventoryItem;
 import com.example.inventory.model.Reservation;
+import com.example.inventory.model.ReservationStatus;
 import com.example.inventory.repository.InventoryRepository;
 import com.example.inventory.repository.ReservationRepository;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -19,12 +23,15 @@ public class InventoryService {
     private final InventoryRepository inventory;
     private final ReservationRepository reservations;
     private final TransactionTemplate transaction;
+    private final Duration holdWindow;
 
     public InventoryService(InventoryRepository inventory, ReservationRepository reservations,
-                            PlatformTransactionManager transactions) {
+                            PlatformTransactionManager transactions,
+                            @Value("${app.holds.window}") Duration holdWindow) {
         this.inventory = inventory;
         this.reservations = reservations;
         this.transaction = new TransactionTemplate(transactions);
+        this.holdWindow = holdWindow;
     }
 
     @Transactional(readOnly = true)
@@ -41,8 +48,9 @@ public class InventoryService {
     }
 
     /**
-     * Reserves stock at most once per idempotency key. A repeat with the same key and body succeeds
-     * without touching stock, so a retry after a timeout cannot reserve twice.
+     * Places a hold for an order's stock, at most once per idempotency key. The hold expires after the
+     * hold window unless it is confirmed. A repeat with the same key and body succeeds without touching
+     * stock, but only while the hold is still live.
      *
      * This method is not @Transactional. The transaction is opened explicitly so that the duplicate-key
      * catch runs after the failed transaction has rolled back.
@@ -54,37 +62,72 @@ public class InventoryService {
         try {
             transaction.executeWithoutResult(status -> reserveInTransaction(sku, quantity, idempotencyKey));
         } catch (DataIntegrityViolationException concurrentDuplicate) {
-            // A concurrent request with the same key committed first. Its reservation stands, and this
+            // A concurrent request with the same key committed first. Its hold stands, and this
             // transaction, including its stock decrement, was rolled back.
         }
     }
 
     private void reserveInTransaction(String sku, int quantity, String idempotencyKey) {
+        Instant now = Instant.now();
         Optional<Reservation> existing = reservations.findById(idempotencyKey);
         if (existing.isPresent()) {
-            replay(existing.get(), sku, quantity);
+            checkReplay(existing.get(), sku, quantity, now);
             return;
         }
 
         if (inventory.decrementIfAvailable(sku, quantity) != 1) {
             // Stock may have been taken by a concurrent request with this same key. Its committed
-            // reservation counts as success, so check before reporting a conflict.
+            // reservation counts, so check before reporting a conflict.
             Optional<Reservation> committed = reservations.findById(idempotencyKey);
             if (committed.isPresent()) {
-                replay(committed.get(), sku, quantity);
+                checkReplay(committed.get(), sku, quantity, now);
                 return;
             }
             // Update matched nothing: either the SKU is unknown or stock is too low.
             find(sku);
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Insufficient stock");
         }
-        reservations.saveAndFlush(new Reservation(idempotencyKey, sku, quantity));
+        reservations.saveAndFlush(new Reservation(idempotencyKey, sku, quantity,
+                ReservationStatus.HELD, now.plus(holdWindow)));
     }
 
-    private static void replay(Reservation existing, String sku, int quantity) {
+    /** A retry must not take stock again for a hold that already expired. The order has moved on. */
+    private static void checkReplay(Reservation existing, String sku, int quantity, Instant now) {
         if (!existing.matches(sku, quantity)) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "Idempotency-Key was already used for a different reservation");
         }
+        if (!existing.isUsable(now)) {
+            throw new ResponseStatusException(HttpStatus.GONE, "Reservation hold expired and was released");
+        }
+    }
+
+    /** Makes a hold permanent. Returns 410 if the hold expired or was released before this call. */
+    @Transactional
+    public void confirm(String idempotencyKey) {
+        if (reservations.confirmIfLive(idempotencyKey, Instant.now()) == 1) {
+            return;
+        }
+        Reservation existing = reservations.findById(idempotencyKey)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown reservation"));
+        if (existing.getStatus() == ReservationStatus.CONFIRMED) {
+            return;
+        }
+        throw new ResponseStatusException(HttpStatus.GONE, "Reservation hold expired or was released");
+    }
+
+    /** Releases expired holds and returns their stock. Returns how many were released. */
+    @Transactional
+    public int releaseExpiredHolds() {
+        Instant now = Instant.now();
+        int released = 0;
+        for (Reservation hold : reservations.findTop50ByStatusAndExpiresAtBefore(ReservationStatus.HELD, now)) {
+            // Conditional update: if the order confirmed the hold in the meantime, nothing is released.
+            if (reservations.releaseIfExpired(hold.getIdempotencyKey(), now) == 1) {
+                inventory.restore(hold.getSku(), hold.getQuantity());
+                released++;
+            }
+        }
+        return released;
     }
 }

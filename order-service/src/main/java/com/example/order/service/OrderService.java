@@ -20,11 +20,14 @@ public class OrderService {
 
     private final OrderRepository orders;
     private final InventoryClient inventory;
+    private final OrderSettlement settlement;
     private final MeterRegistry metrics;
 
-    public OrderService(OrderRepository orders, InventoryClient inventory, MeterRegistry metrics) {
+    public OrderService(OrderRepository orders, InventoryClient inventory, OrderSettlement settlement,
+                        MeterRegistry metrics) {
         this.orders = orders;
         this.inventory = inventory;
+        this.settlement = settlement;
         this.metrics = metrics;
     }
 
@@ -34,7 +37,7 @@ public class OrderService {
      *
      * The order is saved as PENDING before the inventory call. A concurrent request with the same key
      * fails on the unique index before it can reach inventory. No DB transaction is held open during
-     * the remote call.
+     * the remote call. If inventory is unreachable, the order stays PENDING and the reconciler finishes it.
      */
     public Order place(String ownerId, String bearerToken, String idempotencyKey, String sku, int quantity) {
         if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 255) {
@@ -60,8 +63,7 @@ public class OrderService {
             return replay(winner, fingerprint);
         }
 
-        boolean reserved = inventory.reserve(sku, quantity, bearerToken, order.getId().toString());
-        order.setStatus(reserved ? OrderStatus.CONFIRMED : OrderStatus.REJECTED);
+        settlement.settle(order, bearerToken);
 
         metrics.counter("orders.placed", "status", order.getStatus().name()).increment();
         return orders.save(order);

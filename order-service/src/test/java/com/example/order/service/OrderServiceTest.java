@@ -29,17 +29,19 @@ class OrderServiceTest {
     private final OrderRepository orders = mock(OrderRepository.class);
     private final InventoryClient inventory = mock(InventoryClient.class);
     private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
-    private final OrderService service = new OrderService(orders, inventory, metrics);
+    private final OrderService service =
+            new OrderService(orders, inventory, new OrderSettlement(inventory), metrics);
 
     @BeforeEach
-    void saveReturnsWhatWasPassedIn() {
+    void inventoryHoldsAndConfirms() {
         when(orders.saveAndFlush(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(orders.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(inventory.find(eq("ABC"), anyString())).thenReturn(Optional.of(new InventoryClient.Stock("ABC", 5, 1000)));
+        when(inventory.confirm(anyString(), anyString())).thenReturn(true);
     }
 
     @Test
-    void confirmsOrderWhenInventoryReserves() {
-        when(inventory.find(eq("ABC"), anyString())).thenReturn(Optional.of(new InventoryClient.Stock("ABC", 5, 1000)));
+    void confirmsOrderWhenInventoryHoldsAndConfirms() {
         when(inventory.reserve(eq("ABC"), eq(2), anyString(), anyString())).thenReturn(true);
 
         Order order = service.place("user-1", "token", "key-1", "ABC", 2);
@@ -52,10 +54,20 @@ class OrderServiceTest {
 
     @Test
     void rejectsOrderWhenInventoryDeclines() {
-        when(inventory.find(eq("ABC"), anyString())).thenReturn(Optional.of(new InventoryClient.Stock("ABC", 5, 1000)));
         when(inventory.reserve(eq("ABC"), eq(10), anyString(), anyString())).thenReturn(false);
 
         Order order = service.place("user-1", "token", "key-2", "ABC", 10);
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.REJECTED);
+        verify(inventory, never()).confirm(anyString(), anyString());
+    }
+
+    @Test
+    void rejectsOrderWhenHoldExpiresBeforeConfirm() {
+        when(inventory.reserve(eq("ABC"), eq(2), anyString(), anyString())).thenReturn(true);
+        when(inventory.confirm(anyString(), anyString())).thenReturn(false);
+
+        Order order = service.place("user-1", "token", "key-2b", "ABC", 2);
 
         assertThat(order.getStatus()).isEqualTo(OrderStatus.REJECTED);
     }
@@ -71,13 +83,13 @@ class OrderServiceTest {
     }
 
     @Test
-    void reservationIsKeyedByOrderId() {
-        when(inventory.find(eq("ABC"), anyString())).thenReturn(Optional.of(new InventoryClient.Stock("ABC", 5, 1000)));
+    void reservationAndConfirmationAreKeyedByOrderId() {
         when(inventory.reserve(eq("ABC"), eq(2), anyString(), anyString())).thenReturn(true);
 
         Order order = service.place("user-1", "token", "key-4", "ABC", 2);
 
         verify(inventory).reserve("ABC", 2, "token", order.getId().toString());
+        verify(inventory).confirm(order.getId().toString(), "token");
     }
 
     @Test
@@ -122,7 +134,6 @@ class OrderServiceTest {
         winner.setStatus(OrderStatus.CONFIRMED);
         when(orders.findByOwnerIdAndIdempotencyKey("user-1", "key-1"))
                 .thenReturn(Optional.empty(), Optional.of(winner));
-        when(inventory.find(eq("ABC"), anyString())).thenReturn(Optional.of(new InventoryClient.Stock("ABC", 5, 1000)));
         when(orders.saveAndFlush(any(Order.class))).thenThrow(new DataIntegrityViolationException("duplicate key"));
 
         Order result = service.place("user-1", "token", "key-1", "ABC", 2);
