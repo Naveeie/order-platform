@@ -33,9 +33,13 @@ app:
     service-password: ${SERVICE_PASSWORD:service12345}
 
 management:
+  server:
+    # Actuator is served on its own port. Docker and the cluster must not publish this port.
+    port: 9081
   endpoints:
     web:
       exposure:
+        # No debug endpoints here yet: auth-service has no JWT resource server to check the ADMIN role.
         include: health,info,prometheus
   endpoint:
     health:
@@ -44,3 +48,9 @@ management:
   metrics:
     tags:
       application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  tracing:
+    sampling:
+      probability: 1.0

@@ -16,6 +16,7 @@ import com.example.inventory.model.Reservation;
 import com.example.inventory.model.ReservationStatus;
 import com.example.inventory.repository.InventoryRepository;
 import com.example.inventory.repository.ReservationRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -31,8 +32,9 @@ class InventoryServiceTest {
     private final InventoryRepository inventory = mock(InventoryRepository.class);
     private final ReservationRepository reservations = mock(ReservationRepository.class);
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
+    private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
     private final InventoryService service =
-            new InventoryService(inventory, reservations, transactions, Duration.ofMinutes(15));
+            new InventoryService(inventory, reservations, transactions, Duration.ofMinutes(15), metrics);
 
     private static Reservation liveHold(String key, String sku, int quantity) {
         return new Reservation(key, sku, quantity, ReservationStatus.HELD, Instant.now().plusSeconds(600));
@@ -174,6 +176,8 @@ class InventoryServiceTest {
 
         assertThatCode(() -> verify(inventory).restore("ABC", 3)).doesNotThrowAnyException();
         org.assertj.core.api.Assertions.assertThat(released).isEqualTo(1);
+        org.assertj.core.api.Assertions.assertThat(
+                metrics.counter("inventory.holds", "event", "released").count()).isEqualTo(1.0);
     }
 
     @Test

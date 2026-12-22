@@ -9,6 +9,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -17,6 +19,8 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class OrderService {
+
+    private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
     private final OrderRepository orders;
     private final InventoryClient inventory;
@@ -66,6 +70,8 @@ public class OrderService {
         settlement.settle(order, bearerToken);
 
         metrics.counter("orders.placed", "status", order.getStatus().name()).increment();
+        log.info("order placed orderId={} sku={} quantity={} status={}",
+                order.getId(), order.getSku(), order.getQuantity(), order.getStatus());
         return orders.save(order);
     }
 

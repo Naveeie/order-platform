@@ -28,6 +28,10 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
 
     List<Order> findTop20ByStatusAndCreatedAtBeforeOrderByCreatedAtAsc(OrderStatus status, Instant cutoff);
 
+    long countByStatus(OrderStatus status);
+
+    Optional<Order> findTop1ByStatusOrderByCreatedAtAsc(OrderStatus status);
+
     @Modifying
     @Query("update Order o set o.idempotencyKey = null, o.requestFingerprint = null "
             + "where o.createdAt < :cutoff and o.idempotencyKey is not null")

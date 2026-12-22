@@ -26,4 +26,6 @@ public interface ReservationRepository extends JpaRepository<Reservation, String
     int releaseIfExpired(@Param("key") String key, @Param("now") Instant now);
 
     List<Reservation> findTop50ByStatusAndExpiresAtBefore(ReservationStatus status, Instant now);
+
+    long countByStatus(ReservationStatus status);
 }

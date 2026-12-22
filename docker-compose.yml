@@ -23,6 +23,7 @@ services:
     depends_on: [postgres]
     environment:
       AUTH_DB_URL: jdbc:postgresql://postgres:5432/auth_db
+      SPRING_PROFILES_ACTIVE: prod
       JWT_ISSUER: http://localhost:8081
     ports:
       - "8081:8081"
@@ -35,6 +36,7 @@ services:
     depends_on: [postgres, auth-service]
     environment:
       INVENTORY_DB_URL: jdbc:postgresql://postgres:5432/inventory_db
+      SPRING_PROFILES_ACTIVE: prod
       JWT_ISSUER: http://localhost:8081
       AUTH_JWKS_URI: http://auth-service:8081/.well-known/jwks.json
     ports:
@@ -48,6 +50,7 @@ services:
     depends_on: [postgres, auth-service, inventory-service]
     environment:
       ORDER_DB_URL: jdbc:postgresql://postgres:5432/order_db
+      SPRING_PROFILES_ACTIVE: prod
       JWT_ISSUER: http://localhost:8081
       AUTH_JWKS_URI: http://auth-service:8081/.well-known/jwks.json
       INVENTORY_URL: http://inventory-service:8083

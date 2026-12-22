@@ -120,6 +120,40 @@ Idempotency keys:
 - Inventory's reservation call uses the order id as its key. A retry can't take stock twice.
 - The same key with a different body returns 422.
 
+## Observability
+
+**Ports.** The API runs on the app ports (8081-8083). Actuator runs on separate management ports that must never be published outside the host or cluster: auth 9081, order 9082, inventory 9083.
+
+**Health and metrics.** `GET /actuator/health/liveness` and `/actuator/health/readiness` on the management port. Kubernetes probes must target the management port. `GET /actuator/prometheus` on the management port.
+
+**Debug endpoints.** `loggers` (change a log level live) and `threaddump` are on order-service and inventory-service. They need an ADMIN token. auth-service exposes neither, because it has no JWT resource server to check the role.
+
+```bash
+# Turn on DEBUG for order-service for live debugging, then turn it back off
+curl -X POST localhost:9082/actuator/loggers/com.example.order \
+  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' -d '{"configuredLevel":"DEBUG"}'
+```
+
+**Trace IDs.** Every response has an `X-Trace-Id` header. Its value appears on every log line for that request in every service the request touched, including the inventory call made by order-service. To follow one order, search the logs for its trace ID.
+
+**Logs.** Locally, plain text lines show `[service,traceId,spanId]`. Under the `prod` Spring profile (set in `docker-compose.yml`), each line is one JSON object with `service`, `traceId`, and `spanId` fields. Tokens, passwords, and emails are never logged. Only user ids and order ids are.
+
+**Business metrics** (on the management port's `/actuator/prometheus`):
+
+| Metric | Meaning |
+|---|---|
+| `orders_placed_total{status}` | Orders placed, by final status |
+| `orders_pending` | Orders still `PENDING` |
+| `orders_pending_oldest_age_seconds` | Age of the oldest `PENDING` order (use this to alert on stuck orders) |
+| `orders_reconciled_total{outcome}` | Reconciler results: `confirmed`, `rejected`, `expired`, `still_pending` |
+| `inventory_holds_total{event}` | Holds `placed`, `confirmed`, `released` |
+| `inventory_holds_active` | Holds not yet confirmed or released |
+| `resilience4j_circuitbreaker_state` | Inventory circuit breaker state (order-service) |
+| `resilience4j_retry_calls_total` | Retry outcomes for inventory calls (order-service) |
+| `http_server_requests_seconds` | Request latency histogram, all services |
+
+Circuit breaker state changes are also logged at WARN, for example `CLOSED2OPEN`.
+
 ## Ops endpoints
 
 - `GET /actuator/health/liveness` and `/actuator/health/readiness` (Kubernetes probes)

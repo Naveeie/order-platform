@@ -5,9 +5,12 @@ import com.example.inventory.model.Reservation;
 import com.example.inventory.model.ReservationStatus;
 import com.example.inventory.repository.InventoryRepository;
 import com.example.inventory.repository.ReservationRepository;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -20,18 +23,23 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class InventoryService {
 
+    private static final Logger log = LoggerFactory.getLogger(InventoryService.class);
+
     private final InventoryRepository inventory;
     private final ReservationRepository reservations;
     private final TransactionTemplate transaction;
     private final Duration holdWindow;
+    private final MeterRegistry metrics;
 
     public InventoryService(InventoryRepository inventory, ReservationRepository reservations,
                             PlatformTransactionManager transactions,
-                            @Value("${app.holds.window}") Duration holdWindow) {
+                            @Value("${app.holds.window}") Duration holdWindow,
+                            MeterRegistry metrics) {
         this.inventory = inventory;
         this.reservations = reservations;
         this.transaction = new TransactionTemplate(transactions);
         this.holdWindow = holdWindow;
+        this.metrics = metrics;
     }
 
     @Transactional(readOnly = true)
@@ -89,6 +97,8 @@ public class InventoryService {
         }
         reservations.saveAndFlush(new Reservation(idempotencyKey, sku, quantity,
                 ReservationStatus.HELD, now.plus(holdWindow)));
+        metrics.counter("inventory.holds", "event", "placed").increment();
+        log.info("hold placed key={} sku={} quantity={}", idempotencyKey, sku, quantity);
     }
 
     /** A retry must not take stock again for a hold that already expired. The order has moved on. */
@@ -106,6 +116,8 @@ public class InventoryService {
     @Transactional
     public void confirm(String idempotencyKey) {
         if (reservations.confirmIfLive(idempotencyKey, Instant.now()) == 1) {
+            metrics.counter("inventory.holds", "event", "confirmed").increment();
+            log.info("hold confirmed key={}", idempotencyKey);
             return;
         }
         Reservation existing = reservations.findById(idempotencyKey)
@@ -125,6 +137,9 @@ public class InventoryService {
             // Conditional update: if the order confirmed the hold in the meantime, nothing is released.
             if (reservations.releaseIfExpired(hold.getIdempotencyKey(), now) == 1) {
                 inventory.restore(hold.getSku(), hold.getQuantity());
+                metrics.counter("inventory.holds", "event", "released").increment();
+                log.info("hold released key={} sku={} quantity={}",
+                        hold.getIdempotencyKey(), hold.getSku(), hold.getQuantity());
                 released++;
             }
         }

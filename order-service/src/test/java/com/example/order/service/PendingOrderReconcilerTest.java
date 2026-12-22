@@ -16,6 +16,7 @@ import com.example.order.exception.InventoryUnavailableException;
 import com.example.order.model.Order;
 import com.example.order.model.OrderStatus;
 import com.example.order.repository.OrderRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -28,9 +29,11 @@ class PendingOrderReconcilerTest {
     private final InventoryClient inventory = mock(InventoryClient.class);
     private final ServiceTokenProvider serviceToken = mock(ServiceTokenProvider.class);
     private final OrderSettlement settlement = new OrderSettlement(inventory);
+    private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
 
     private PendingOrderReconciler reconciler(Duration expireAfter) {
-        return new PendingOrderReconciler(orders, settlement, serviceToken, expireAfter, Duration.ofSeconds(30));
+        return new PendingOrderReconciler(orders, settlement, serviceToken, expireAfter, Duration.ofSeconds(30),
+                metrics);
     }
 
     @BeforeEach
@@ -91,5 +94,6 @@ class PendingOrderReconcilerTest {
         assertThat(order.getStatus()).isEqualTo(OrderStatus.EXPIRED);
         verify(inventory, never()).reserve(anyString(), anyInt(), anyString(), anyString());
         verify(orders).save(order);
+        assertThat(metrics.counter("orders.reconciled", "outcome", "expired").count()).isEqualTo(1.0);
     }
 }
