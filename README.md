@@ -145,7 +145,7 @@ Environment variables, with local defaults in each `application.yml`:
 - **Single instance assumed for background jobs.** The reconciler and the hold release job are safe to run twice. Each row is updated with a conditional statement, so nothing is released or confirmed twice. Two instances can still race when writing order status, though.
 - **The two hold windows must match** (see the order lifecycle). Nothing enforces it.
 - **Default secrets are in the source.** The dev admin and service-account passwords and the JWT default are in `application.yml`. This repo is public, so override them outside local development.
-- **Retry and circuit-breaker behavior is checked by hand only.** Stopping inventory showed fast 503s and recovery. A slow (not stopped) inventory is untested, and there are no automated tests for it yet.
+- **Resilience tests run against a fake inventory server.** They cover retries on 5xx and timeouts, no retry on 4xx, the circuit opening, and recovery. Inventory being fully stopped was also checked live. Responses that are slow but arrive before the 3-second timeout are not protected: they succeed, so the circuit breaker never opens and each order waits for them. A test confirms this behavior.
 - The mock gateway charges inside the database transaction. With a real provider, a failed commit after a successful charge would leave money moved with no record. That needs a provider-side idempotency key and reconciliation.
 - No refresh tokens, rate limiting, or API gateway yet.
 - Kafka events are not wired in.

@@ -1,5 +1,6 @@
 package com.example.order.client;
 
+import com.example.order.exception.InventoryRequestException;
 import com.example.order.exception.InventoryUnavailableException;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
@@ -46,6 +47,9 @@ public class InventoryClient {
                         }
                         if (response.getStatusCode().value() == 404) {
                             return Optional.empty();
+                        }
+                        if (response.getStatusCode().is4xxClientError()) {
+                            throw new InventoryRequestException("Inventory rejected the request: " + response.getStatusCode());
                         }
                         throw new InventoryUnavailableException("Inventory returned " + response.getStatusCode());
                     });
@@ -109,18 +113,26 @@ public class InventoryClient {
         }
     }
 
+    /** Client errors from inventory are our problem, not an outage, so they pass through unchanged. */
+    private static RuntimeException unavailable(Throwable cause) {
+        if (cause instanceof InventoryRequestException rejected) {
+            return rejected;
+        }
+        return new InventoryUnavailableException("Inventory is unavailable", cause);
+    }
+
     // Fallbacks run when retries are exhausted or the circuit is open. They turn that into a 503.
     private Optional<Stock> findFallback(String sku, String bearerToken, Throwable cause) {
-        throw new InventoryUnavailableException("Inventory is unavailable", cause);
+        throw unavailable(cause);
     }
 
     private boolean reserveFallback(String sku, int quantity, String bearerToken, String idempotencyKey,
                                     Throwable cause) {
-        throw new InventoryUnavailableException("Inventory is unavailable", cause);
+        throw unavailable(cause);
     }
 
     private boolean confirmFallback(String idempotencyKey, String bearerToken, Throwable cause) {
-        throw new InventoryUnavailableException("Inventory is unavailable", cause);
+        throw unavailable(cause);
     }
 
     record ReservationRequest(int quantity) {}
