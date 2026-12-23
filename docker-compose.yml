@@ -1,5 +1,6 @@
 # Postgres only:            docker compose up -d postgres
 # Everything in containers: docker compose --profile full up -d --build
+# With monitoring:          docker compose --profile full --profile monitoring up -d --build
 services:
   postgres:
     image: postgres:16
@@ -56,6 +57,22 @@ services:
       INVENTORY_URL: http://inventory-service:8083
     ports:
       - "8082:8082"
+
+  # Monitoring: Prometheus scrapes the services, Grafana shows the dashboard. Start with --profile monitoring.
+  prometheus:
+    profiles: ["monitoring"]
+    build: ./monitoring/prometheus
+    ports:
+      - "9090:9090"
+
+  grafana:
+    profiles: ["monitoring"]
+    build: ./monitoring/grafana
+    environment:
+      # Local development default only. Change it before any shared use.
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    ports:
+      - "3000:3000"
 
 volumes:
   pgdata:

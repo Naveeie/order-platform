@@ -154,6 +154,21 @@ curl -X POST localhost:9082/actuator/loggers/com.example.order \
 
 Circuit breaker state changes are also logged at WARN, for example `CLOSED2OPEN`.
 
+## Monitoring (Prometheus and Grafana)
+
+Start the stack with the monitoring containers:
+
+```bash
+docker compose --profile full --profile monitoring up -d --build
+```
+
+- **Prometheus:** http://localhost:9090. Its targets page (`/targets`) shows all three services as `UP`. It scrapes the management ports over the Compose network, so they are never published to the host.
+- **Grafana:** http://localhost:3000, login `admin` / `admin` (local default; change it before any shared use). The Prometheus data source and the **Order platform** dashboard are provisioned automatically.
+
+The dashboard shows pending orders, the age of the oldest pending order, active stock holds, the circuit breaker state, order and hold rates, reconciler outcomes, HTTP p95 latency, and HTTP 5xx rate.
+
+Prometheus and Grafana configs are copied into their images. Bind mounts failed on Colima, so after changing files under `monitoring/`, rebuild with `--build`.
+
 ## Ops endpoints
 
 - `GET /actuator/health/liveness` and `/actuator/health/readiness` (Kubernetes probes)
