@@ -1,0 +1,89 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: order-service
+  datasource:
+    url: ${ORDER_DB_URL:jdbc:postgresql://localhost:5433/order_db}
+    username: ${DB_USER:platform}
+    password: ${DB_PASSWORD:platform}
+  jpa:
+    hibernate:
+      # Flyway owns the schema. Hibernate only checks that the tables match the entities.
+      ddl-auto: validate
+  flyway:
+    # Existing databases created by ddl-auto=update are marked as version 1 instead of re-created.
+    baseline-on-migrate: true
+    baseline-version: 1
+
+app:
+  jwt:
+    issuer: ${JWT_ISSUER:http://localhost:8081}
+    jwks-uri: ${AUTH_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+  inventory:
+    base-url: ${INVENTORY_URL:http://localhost:8083}
+  auth:
+    base-url: ${AUTH_URL:http://localhost:8081}
+  service-account:
+    email: ${SERVICE_EMAIL:order-service@example.com}
+    password: ${SERVICE_PASSWORD:service12345}
+  orders:
+    # A PENDING order older than this is closed as EXPIRED. Keep it equal to inventory's hold window.
+    expire-after: 15m
+  reconcile:
+    # How often the reconciler runs, and how old a PENDING order must be before it is retried.
+    interval: PT30S
+    stale-after: 30s
+  payments:
+    # Mock gateway: charges above this amount (in cents) are declined. 100000 = 1000.00.
+    mock-decline-above-cents: 100000
+  idempotency:
+    # How long an Idempotency-Key on POST /orders is honored. Keys are released by an hourly job,
+    # so a key becomes reusable between 24 and 25 hours after the order was created.
+    retention: 24h
+
+management:
+  server:
+    # Actuator is served on its own port. Docker and the cluster must not publish this port.
+    port: 9082
+  endpoints:
+    web:
+      exposure:
+        # loggers and threaddump are for live debugging and are reachable only with the ADMIN role.
+        include: health,info,prometheus,loggers,threaddump
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  tracing:
+    sampling:
+      probability: 1.0
+
+resilience4j:
+  retry:
+    instances:
+      inventory:
+        # Retries only inventory being down, slow, or returning 5xx. 4xx answers are final.
+        max-attempts: 3
+        wait-duration: 200ms
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - com.example.order.exception.InventoryUnavailableException
+  circuitbreaker:
+    instances:
+      inventory:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 2
+        record-exceptions:
+          - com.example.order.exception.InventoryUnavailableException

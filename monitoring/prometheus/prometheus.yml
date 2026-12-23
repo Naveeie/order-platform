@@ -1,0 +1,19 @@
+# Scrapes the management ports over the compose network. The management ports are not published to the host.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: auth-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['auth-service:9081']
+
+  - job_name: order-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['order-service:9082']
+
+  - job_name: inventory-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['inventory-service:9083']
