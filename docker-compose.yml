@@ -25,6 +25,7 @@ services:
     environment:
       AUTH_DB_URL: jdbc:postgresql://postgres:5432/auth_db
       SPRING_PROFILES_ACTIVE: prod
+      OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
       JWT_ISSUER: http://localhost:8081
     ports:
       - "8081:8081"
@@ -38,6 +39,7 @@ services:
     environment:
       INVENTORY_DB_URL: jdbc:postgresql://postgres:5432/inventory_db
       SPRING_PROFILES_ACTIVE: prod
+      OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
       JWT_ISSUER: http://localhost:8081
       AUTH_JWKS_URI: http://auth-service:8081/.well-known/jwks.json
     ports:
@@ -52,6 +54,7 @@ services:
     environment:
       ORDER_DB_URL: jdbc:postgresql://postgres:5432/order_db
       SPRING_PROFILES_ACTIVE: prod
+      OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
       JWT_ISSUER: http://localhost:8081
       AUTH_JWKS_URI: http://auth-service:8081/.well-known/jwks.json
       INVENTORY_URL: http://inventory-service:8083
@@ -73,6 +76,36 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: admin
     ports:
       - "3000:3000"
+
+  # Tracing: Jaeger receives spans over OTLP on 4318. The UI is on localhost only.
+  jaeger:
+    profiles: ["monitoring"]
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  # Host metrics for the machine running Docker (the Colima VM on macOS).
+  node-exporter:
+    profiles: ["monitoring"]
+    image: prom/node-exporter:v1.8.2
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+
+  # Postgres metrics. Local lab only: the platform user is the superuser created by the postgres image.
+  postgres-exporter:
+    profiles: ["monitoring"]
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    environment:
+      DATA_SOURCE_NAME: postgresql://platform:platform@postgres:5432/postgres?sslmode=disable
+    depends_on: [postgres]
 
 volumes:
   pgdata:
