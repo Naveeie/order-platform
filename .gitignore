@@ -4,3 +4,9 @@ target/
 .vscode/
 .DS_Store
 dump.rdb
+*.tfstate
+*.tfstate.backup
+.terraform/
+terraform.tfvars
+*.pem
+*.tfplan
